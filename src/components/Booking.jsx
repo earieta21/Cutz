@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { booking, policies, services, shop } from '../data/elcutz.js'
-import { DEMO, bookAppointment, cancelAppointment, findAppointment, getBusy } from '../lib/api.js'
-import { addDays, dayParts, formatDate, formatTime, freeSlots, hoursFor, nowLocal, waLink } from '../lib/time.js'
+import { DEMO, bookAppointment, cancelAppointment, findAppointment, rescheduleAppointment } from '../lib/api.js'
+import { formatDate, formatTime, toMinutes, waLink } from '../lib/time.js'
+import { useDays, useSlots } from '../lib/useSlots.js'
+import { DayPicker, TimePicker } from './SlotPicker.jsx'
 
 const COUNTRIES = [
   { code: '52', label: 'MX +52' },
@@ -22,11 +24,7 @@ function calendarLink(appt) {
 }
 
 export default function Booking({ service, onService }) {
-  const today = nowLocal().date
-  const days = useMemo(() => Array.from({ length: booking.daysAhead }, (_, i) => addDays(today, i)), [today])
-
-  const [busy, setBusy] = useState([])
-  const [loading, setLoading] = useState(true)
+  const days = useDays(booking.daysAhead)
   const [day, setDay] = useState(null)
   const [time, setTime] = useState(null)
   const [form, setForm] = useState({ name: '', country: '52', phone: '', notes: '' })
@@ -35,25 +33,7 @@ export default function Booking({ service, onService }) {
   const [done, setDone] = useState(null)
 
   const svc = services.find((s) => s.name === service)
-
-  const refresh = useCallback(async () => {
-    try {
-      setBusy(await getBusy(days[0], days.at(-1)))
-    } catch {
-      setError('No pudimos cargar los horarios. Revisa tu conexión e intenta de nuevo.')
-    } finally {
-      setLoading(false)
-    }
-  }, [days])
-
-  useEffect(() => {
-    refresh()
-  }, [refresh])
-
-  const slotsByDay = useMemo(() => {
-    if (!svc) return {}
-    return Object.fromEntries(days.map((d) => [d, freeSlots(d, svc.minutes, busy)]))
-  }, [svc, days, busy])
+  const { slotsByDay, loading, error: loadError, refresh } = useSlots(days, svc?.minutes)
 
   // Si cambia el servicio y la hora elegida ya no cabe, deja de contar como elegida.
   const pickedTime = day && slotsByDay[day]?.includes(time) ? time : null
@@ -165,32 +145,17 @@ export default function Booking({ service, onService }) {
             <legend>
               <span className="step-n">2</span> Día
             </legend>
-            <div className="days" role="radiogroup" aria-label="Día">
-              {days.map((d) => {
-                const p = dayParts(d)
-                const closed = !hoursFor(d)
-                const full = !closed && svc && !loading && slotsByDay[d]?.length === 0
-                return (
-                  <button
-                    key={d}
-                    type="button"
-                    role="radio"
-                    aria-checked={day === d}
-                    aria-label={`${formatDate(d)}${closed ? ', cerrado' : full ? ', lleno' : ''}`}
-                    className={`day ${day === d ? 'day-on' : ''}`}
-                    disabled={closed || full || !svc}
-                    onClick={() => {
-                      setDay(d)
-                      setTime(null)
-                    }}
-                  >
-                    <span className="day-w">{d === today ? 'Hoy' : p.short}</span>
-                    <span className="day-n">{p.num}</span>
-                    <span className="day-m">{closed ? 'cerrado' : full ? 'lleno' : p.month}</span>
-                  </button>
-                )
-              })}
-            </div>
+            <DayPicker
+              days={days}
+              slotsByDay={slotsByDay}
+              loading={loading}
+              value={day}
+              disabled={!svc}
+              onChange={(d) => {
+                setDay(d)
+                setTime(null)
+              }}
+            />
           </fieldset>
 
           <fieldset className="step" disabled={!day}>
@@ -199,23 +164,8 @@ export default function Booking({ service, onService }) {
             </legend>
             {!day ? (
               <p className="muted">{svc ? 'Elige un día para ver las horas libres.' : 'Primero elige un servicio.'}</p>
-            ) : slotsByDay[day]?.length ? (
-              <div className="times" role="radiogroup" aria-label="Hora">
-                {slotsByDay[day].map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    role="radio"
-                    aria-checked={pickedTime === t}
-                    className={`chip ${pickedTime === t ? 'chip-on' : ''}`}
-                    onClick={() => setTime(t)}
-                  >
-                    {formatTime(t)}
-                  </button>
-                ))}
-              </div>
             ) : (
-              <p className="muted">Ya no quedan horas este día. Prueba otro.</p>
+              <TimePicker slots={slotsByDay[day]} value={pickedTime} onChange={setTime} />
             )}
           </fieldset>
 
@@ -274,9 +224,9 @@ export default function Booking({ service, onService }) {
             </div>
           </fieldset>
 
-          {error && (
+          {(error || loadError) && (
             <p className="error" role="alert">
-              {error}
+              {error || loadError}
             </p>
           )}
 
@@ -312,6 +262,7 @@ function MyAppointment() {
   const [result, setResult] = useState(undefined)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [moving, setMoving] = useState(false)
 
   const fullPhone = country + phone.replace(/\D/g, '')
 
@@ -319,6 +270,7 @@ function MyAppointment() {
     e.preventDefault()
     setBusy(true)
     setMsg('')
+    setMoving(false)
     try {
       setResult(await findAppointment(code, fullPhone))
     } catch (err) {
@@ -348,7 +300,7 @@ function MyAppointment() {
   return (
     <div className="card my-appt">
       <button type="button" className="my-appt-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-        ¿Ya tienes cita? Consúltala o cancélala <span aria-hidden="true">{open ? '−' : '+'}</span>
+        ¿Ya tienes cita? Consúltala, cámbiala o cancélala <span aria-hidden="true">{open ? '−' : '+'}</span>
       </button>
       {open && (
         <div className="stack-16">
@@ -387,18 +339,19 @@ function MyAppointment() {
                 <strong>{result.service}</strong> · {formatDate(result.day)} · {formatTime(result.start_time)}
                 <div className="muted small">Estado: {STATUS[result.status]}</div>
               </div>
-              {result.status === 'confirmada' && (
+              {result.status === 'confirmada' && !moving && (
                 <div className="row">
-                  {shop.whatsapp && (
-                    <a
-                      className="btn btn-outline"
-                      href={waLink(shop.whatsapp, `Hola, quiero cambiar mi cita ${result.code}`)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Cambiar por WhatsApp
-                    </a>
-                  )}
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      setMoving(true)
+                      setMsg('')
+                    }}
+                    disabled={busy}
+                  >
+                    Cambiar día u hora
+                  </button>
                   <button type="button" className="btn btn-outline btn-danger" onClick={cancel} disabled={busy}>
                     Cancelar cita
                   </button>
@@ -406,9 +359,90 @@ function MyAppointment() {
               )}
             </div>
           )}
+          {result && moving && (
+            <Reschedule
+              appt={result}
+              onCancel={() => setMoving(false)}
+              onSave={async (day, start) => {
+                const updated = await rescheduleAppointment(code, fullPhone, day, start)
+                setResult(updated)
+                setMoving(false)
+                setMsg(`Listo: tu cita quedó el ${formatDate(updated.day)} a las ${formatTime(updated.start_time)}.`)
+              }}
+            />
+          )}
           {msg && <p className="muted">{msg}</p>}
+          {result?.status === 'confirmada' && shop.whatsapp && (
+            <a
+              className="link-btn muted small"
+              href={waLink(shop.whatsapp, `Hola, tengo una duda con mi cita ${result.code}`)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              ¿Dudas? Escríbenos por WhatsApp
+            </a>
+          )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** Elegir nuevo día y hora para una cita que ya existe (misma duración). */
+function Reschedule({ appt, onCancel, onSave }) {
+  const days = useDays(booking.daysAhead)
+  const minutes = toMinutes(appt.end_time) - toMinutes(appt.start_time)
+  const { slotsByDay, loading, error: loadError, refresh } = useSlots(days, minutes, appt)
+  const [day, setDay] = useState(null)
+  const [time, setTime] = useState(null)
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+
+  const pickedTime = day && slotsByDay[day]?.includes(time) ? time : null
+  const same = day === appt.day && pickedTime === appt.start_time
+
+  async function save() {
+    setSending(true)
+    setError('')
+    try {
+      await onSave(day, pickedTime)
+    } catch (err) {
+      setError(err.message)
+      setTime(null)
+      refresh()
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="reschedule stack-16">
+      <p className="muted small">
+        Ahora: {formatDate(appt.day)} a las {formatTime(appt.start_time)}. Elige el nuevo día y hora.
+      </p>
+      <DayPicker
+        days={days}
+        slotsByDay={slotsByDay}
+        loading={loading}
+        value={day}
+        onChange={(d) => {
+          setDay(d)
+          setTime(null)
+        }}
+      />
+      {day && <TimePicker slots={slotsByDay[day]} value={pickedTime} onChange={setTime} />}
+      {(error || loadError) && (
+        <p className="error" role="alert">
+          {error || loadError}
+        </p>
+      )}
+      <div className="row">
+        <button type="button" className="btn btn-accent" disabled={!pickedTime || same || sending} onClick={save}>
+          {sending ? 'Guardando…' : pickedTime ? `Cambiar a ${formatTime(pickedTime)}` : 'Elige día y hora'}
+        </button>
+        <button type="button" className="btn btn-outline" onClick={onCancel} disabled={sending}>
+          No cambiar
+        </button>
+      </div>
     </div>
   )
 }

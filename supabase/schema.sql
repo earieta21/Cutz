@@ -52,6 +52,14 @@ create table if not exists public.staff (
   user_id uuid primary key references auth.users (id) on delete cascade
 );
 
+-- Ficha de cada cliente (por teléfono): notas del barbero y marca para clientes que faltan.
+create table if not exists public.clients (
+  phone      text primary key check (phone ~ '^[0-9]{10,15}$'),
+  notes      text check (char_length(notes) <= 1000),
+  flag       text not null default 'ninguno' check (flag in ('ninguno', 'pedir_deposito', 'no_reservar')),
+  updated_at timestamptz not null default now()
+);
+
 create or replace function public.is_staff() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.staff where user_id = auth.uid());
@@ -62,6 +70,11 @@ $$;
 alter table public.appointments enable row level security;
 alter table public.blocks       enable row level security;
 alter table public.staff        enable row level security;
+alter table public.clients      enable row level security;
+
+drop policy if exists staff_all on public.clients;
+create policy staff_all on public.clients for all to authenticated
+  using (public.is_staff()) with check (public.is_staff());
 
 drop policy if exists staff_all on public.appointments;
 create policy staff_all on public.appointments for all to authenticated
@@ -163,14 +176,61 @@ begin
   update appointments set status = 'cancelada' where id = v_row.id;
 end $$;
 
+-- Cambiar el día u hora de mi cita (misma regla de 24 h que cancelar; mismas validaciones que reservar).
+create or replace function public.reschedule_appointment(p_code text, p_phone text, p_day date, p_start time)
+returns table (code text, service text, price int, day date, start_time time, end_time time, client_name text, status text)
+language plpgsql security definer set search_path = public as $$
+#variable_conflict use_column
+declare
+  v_row appointments;
+  v_now timestamp := now() at time zone 'America/Tijuana';
+  v_end time;
+begin
+  select * into v_row from appointments
+   where code = upper(trim(p_code))
+     and client_phone = regexp_replace(coalesce(p_phone, ''), '\D', '', 'g')
+   for update;
+  if not found then raise exception 'No encontramos esa cita. Revisa el código y el teléfono.'; end if;
+  if v_row.status <> 'confirmada' then raise exception 'Esta cita ya no está activa.'; end if;
+  if v_row.day + v_row.start_time - interval '24 hours' < v_now then
+    raise exception 'Faltan menos de 24 h para tu cita. Escríbenos para cambiarla.';
+  end if;
+
+  v_end := p_start + make_interval(mins => v_row.minutes);
+  if p_day + p_start < v_now then
+    raise exception 'Esa hora ya pasó. Elige otra.';
+  end if;
+  if p_day > (v_now::date + 90) then
+    raise exception 'Solo se puede reservar con hasta 90 días de anticipación.';
+  end if;
+  if v_end <= p_start then
+    raise exception 'El servicio no cabe en ese horario.';
+  end if;
+  if exists (select 1 from blocks b where b.day = p_day
+              and coalesce(b.start_time, '00:00') < v_end
+              and coalesce(b.end_time, '23:59:59') > p_start) then
+    raise exception 'Ese horario no está disponible. Elige otro.';
+  end if;
+
+  begin
+    update appointments set day = p_day, start_time = p_start, end_time = v_end where id = v_row.id;
+  exception when exclusion_violation then
+    raise exception 'Alguien acaba de apartar esa hora. Elige otra.';
+  end;
+
+  return query select v_row.code, v_row.service, v_row.price, p_day, p_start, v_end, v_row.client_name, v_row.status;
+end $$;
+
 revoke all on function public.get_busy(date, date) from public;
 revoke all on function public.book_appointment(text, int, int, date, time, text, text, text) from public;
 revoke all on function public.find_appointment(text, text) from public;
 revoke all on function public.cancel_appointment(text, text) from public;
+revoke all on function public.reschedule_appointment(text, text, date, time) from public;
 grant execute on function public.get_busy(date, date) to anon, authenticated;
 grant execute on function public.book_appointment(text, int, int, date, time, text, text, text) to anon, authenticated;
 grant execute on function public.find_appointment(text, text) to anon, authenticated;
 grant execute on function public.cancel_appointment(text, text) to anon, authenticated;
+grant execute on function public.reschedule_appointment(text, text, date, time) to anon, authenticated;
 
 -- =====================================================================
 -- ÚLTIMO PASO (después de crear tu usuario en Authentication → Users):
