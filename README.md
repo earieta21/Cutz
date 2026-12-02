@@ -12,8 +12,13 @@ npm run build    # genera dist/ para publicar
 
 ## Cambiar contenido
 
-Todo el contenido (textos, precios, horario, políticas, fotos, reglas de la agenda) está en
-[`src/data/elcutz.js`](src/data/elcutz.js). Lo marcado `TODO` falta confirmarlo con El Cutz.
+**Horario, servicios, precios, duraciones, políticas, reglas de la agenda, WhatsApp y teléfono**
+se cambian desde el panel, pestaña **Ajustes** (`/#admin`), sin tocar código. Se guardan en la tabla
+`settings` (o en el navegador, en modo prueba) y la página los muestra al instante.
+
+El resto del contenido (nombre, dirección, textos de portada, fotos) está en
+[`src/data/elcutz.js`](src/data/elcutz.js). Los horarios, servicios y políticas de ese archivo solo son
+el **respaldo** que se usa si todavía no hay Ajustes guardados. Lo marcado `TODO` falta confirmarlo con El Cutz.
 
 Las fotos están en `public/fotos/`. Para cambiar una, reemplaza el archivo con el mismo nombre.
 
@@ -34,12 +39,22 @@ Las fotos están en `public/fotos/`. Para cambiar una, reemplaza el archivo con 
     WhatsApp / llamar y "Nueva cita para este cliente". La nota se ve en cada cita suya en la agenda,
     junto con las marcas *Cliente nuevo* (primera cita) y *Faltó N veces*. Al agregar una cita a mano,
     escribir el teléfono de alguien que ya vino llena su nombre solo.
+  - **Clientes que faltan**: en la ficha se elige *Normal*, *Pedir depósito* o *No puede reservar en
+    línea*. Si alguien ya faltó 2 veces, la ficha lo sugiere y la Agenda avisa ("Juan ya faltó 2 veces").
+    Con *Pedir depósito* sí puede reservar, pero su cita sale con la etiqueta *Pedir depósito* para
+    escribirle (el cobro en línea todavía no existe). Con *No puede reservar en línea* la página le dice
+    "Para reservar, escríbenos por WhatsApp." (no se le dice que está bloqueado) y tampoco puede
+    cambiar su cita por su cuenta.
   - *Números*: ingresos (solo citas terminadas), citas terminadas, ticket promedio, % de faltas,
     clientes nuevos y que regresan, para esta semana, este mes, el mes pasado u otras fechas,
     comparado con el periodo anterior. Gráficas de ingresos por día, servicios más vendidos y días/horas
     con más citas. En modo prueba hay un botón para generar ~2 meses de citas falsas (y borrarlas).
 - Nunca se pueden encimar dos citas: lo garantiza la base de datos aunque dos personas reserven al mismo tiempo.
-- Ajustes (cada cuánto empiezan las citas, días hacia adelante, anticipación mínima) en `booking` dentro de `src/data/elcutz.js`.
+- *Ajustes*: horario por día, servicios (nombre, precio, duración, descripción y orden), cada cuánto
+  empiezan las citas, días hacia adelante, anticipación mínima, políticas y contacto.
+- La base de datos toma el **precio y la duración de los Ajustes** (no de lo que mande el navegador) y
+  rechaza reservas fuera del horario, en días cerrados o fuera de los días permitidos. Las citas que el
+  barbero agrega a mano no tienen esas restricciones.
 
 ### El panel como app en el celular
 Al abrir `/#admin` en el celular sale la tarjeta *Instala el panel en tu celular*:

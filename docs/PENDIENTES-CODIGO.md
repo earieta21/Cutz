@@ -43,7 +43,7 @@ Haz **una tarea por sesión** (o dos chicas). Al terminar cada una, cambia su `[
 
 ---
 
-## [ ] 1. Configuración desde el panel
+## [x] 1. Configuración desde el panel
 
 **Por qué:** hoy el horario, los servicios, los precios y las políticas están en `src/data/elcutz.js`; para cambiarlos se necesita un programador. Es la mejora más importante.
 
@@ -144,7 +144,7 @@ Haz **una tarea por sesión** (o dos chicas). Al terminar cada una, cambia su `[
 
 ---
 
-## [ ] 7. Control de clientes que faltan
+## [x] 7. Control de clientes que faltan
 
 **Depende de:** 6.
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { booking, services, weeklyHours } from '../data/elcutz.js'
+import { getSettings } from '../lib/settings.js'
 import * as api from '../lib/api.js'
 import { change, computeStats, periodFor } from '../lib/stats.js'
 import { addDays, dayParts, formatTime, fromMinutes, nowLocal, toMinutes } from '../lib/time.js'
@@ -56,6 +56,7 @@ export default function Numbers({ onDataChange }) {
   const prev = useMemo(() => all && computeStats(all, period.prevFrom, period.prevTo), [all, period.prevFrom, period.prevTo])
 
   function seed() {
+    const { weeklyHours, services, booking } = getSettings()
     const n = api.seedDemoData({ weeklyHours, services, slotMinutes: booking.slotMinutes })
     setDemoMsg(`Se crearon ${n} citas de prueba (2 meses atrás y 2 semanas adelante).`)
     load()
@@ -292,6 +293,7 @@ function ServicesChart({ list }) {
 /** Día de la semana × hora: dónde se concentran las citas. */
 function Heatmap({ heat }) {
   // Horas: las del horario más cualquier hora donde haya habido citas.
+  const { weeklyHours } = getSettings()
   const hours = new Set()
   for (const h of weeklyHours) for (let t = toMinutes(h.open); t < toMinutes(h.close); t += 60) hours.add(Math.floor(t / 60))
   for (const w of Object.values(heat)) for (const h of Object.keys(w)) hours.add(Number(h))

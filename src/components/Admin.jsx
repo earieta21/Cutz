@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { booking, services, shop } from '../data/elcutz.js'
+import { shop } from '../data/elcutz.js'
+import { getSettings, useSettings } from '../lib/settings.js'
 import * as api from '../lib/api.js'
 import Numbers from './Numbers.jsx'
+import Settings from './Settings.jsx'
 import { useDays, useSlots } from '../lib/useSlots.js'
 import { DayPicker, TimePicker } from './SlotPicker.jsx'
 import InstallCard from './InstallCard.jsx'
@@ -34,6 +36,20 @@ const DONE_TEXT = {
   confirmada: 'regresada a pendiente',
 }
 const ACTIVE = ['confirmada', 'completada']
+// Control de clientes que faltan (ficha del cliente).
+const FLAGS = {
+  ninguno: { label: 'Normal', help: 'Reserva en línea como cualquiera.' },
+  pedir_deposito: {
+    label: 'Pedir depósito',
+    help: 'Puede reservar, pero sus citas salen con la etiqueta "Pedir depósito" para que le escribas.',
+  },
+  no_reservar: {
+    label: 'No puede reservar en línea',
+    help: 'Si intenta reservar, la página le dice "Para reservar, escríbenos por WhatsApp." No se le dice que está bloqueado.',
+  },
+}
+const MANY_NO_SHOWS = 2 // a partir de aquí se sugiere pedir depósito
+const timesText = (n) => (n === 1 ? '1 vez' : `${n} veces`)
 const money = (n) => `$${n.toLocaleString('es-MX')}`
 const firstName = (name) => name.split(' ')[0]
 
@@ -191,6 +207,8 @@ const ICONS = {
   proximas: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   clientes: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
   numeros: 'M18 20V10M12 20V4M6 20v-6M3 20h18',
+  ajustes:
+    'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
 }
 
 function Icon({ name }) {
@@ -204,10 +222,10 @@ function Icon({ name }) {
 /* ------------------------------ Clientes (datos compartidos) ------------------------------ */
 
 /**
- * Historial de un año + fichas (notas), agrupados por teléfono.
+ * Historial de un año + fichas (notas y marca), agrupados por teléfono.
  * Lo usan la pestaña Clientes, la ficha, las tarjetas de cita y el autocompletado de "Agregar cita".
  */
-const BookCtx = createContext({ byPhone: new Map(), reload: () => {}, open: () => {} })
+const BookCtx = createContext({ byPhone: new Map(), cards: new Map(), reload: () => {}, open: () => {} })
 const useBook = () => useContext(BookCtx)
 const apptKey = (a) => `${a.day} ${a.start_time}`
 
@@ -244,7 +262,7 @@ function buildClients(history, cards) {
     const c = map.get(card.phone)
     if (c) Object.assign(c, { notes: card.notes ?? '', flag: card.flag ?? 'ninguno' })
   }
-  return map
+  return { byPhone: map, cards: new Map(cards.map((c) => [c.phone, c])) }
 }
 
 function useClientBook() {
@@ -265,7 +283,7 @@ function useClientBook() {
       stale = true
     }
   }, [tick])
-  return { byPhone: data ?? new Map(), loaded: !!data, error, reload }
+  return { byPhone: data?.byPhone ?? new Map(), cards: data?.cards ?? new Map(), loaded: !!data, error, reload }
 }
 
 /** ¿Es la primera cita de este cliente? */
@@ -286,6 +304,7 @@ const TABS = [
   ['proximas', 'Próximas'],
   ['clientes', 'Clientes'],
   ['numeros', 'Números'],
+  ['ajustes', 'Ajustes'],
 ]
 
 function Panel({ session, onLogout }) {
@@ -296,6 +315,7 @@ function Panel({ session, onLogout }) {
   const [manualFor, setManualFor] = useState(null) // cliente para "Nueva cita" desde la ficha
   const [rev, setRev] = useState(0) // al subir, la Agenda se vuelve a montar y recarga (p. ej. cita nueva desde la ficha)
   const timer = useRef(null)
+  const settingsDirty = useRef(false) // cambios sin guardar en Ajustes
   const online = useOnline()
   const clientBook = useClientBook()
   const book = useMemo(() => ({ ...clientBook, open: setSheet }), [clientBook])
@@ -307,6 +327,7 @@ function Panel({ session, onLogout }) {
   }, [])
 
   function go(id) {
+    if (id !== tab && settingsDirty.current && !confirm('Tienes cambios sin guardar en Ajustes. ¿Salir sin guardar?')) return
     setTab(id)
     window.scrollTo(0, 0)
   }
@@ -369,6 +390,7 @@ function Panel({ session, onLogout }) {
         )}
         {tab === 'clientes' && <Clients />}
         {tab === 'numeros' && <Numbers onDataChange={book.reload} />}
+        {tab === 'ajustes' && <Settings notify={notify} dirtyRef={settingsDirty} />}
       </main>
 
       {/* En el celular las secciones van abajo, donde llega el pulgar. */}
@@ -498,8 +520,8 @@ function Agenda({ day, setDay, notify }) {
   const rows = []
   const used = new Set()
   if (hours) {
-    for (let t = toMinutes(hours.open); t < toMinutes(hours.close); t += booking.slotMinutes) {
-      const end = t + booking.slotMinutes
+    for (let t = toMinutes(hours.open); t < toMinutes(hours.close); t += getSettings().booking.slotMinutes) {
+      const end = t + getSettings().booking.slotMinutes
       const here = active.filter((a) => toMinutes(a.start_time) >= t && toMinutes(a.start_time) < end)
       here.forEach((a) => used.add(a.id))
       const covered = active.some((a) => ACTIVE.includes(a.status) && toMinutes(a.start_time) < t && toMinutes(a.end_time) > t)
@@ -522,6 +544,13 @@ function Agenda({ day, setDay, notify }) {
   const inChair = isToday && pending.find((a) => toMinutes(a.start_time) <= now.minutes && toMinutes(a.end_time) > now.minutes)
   const next = isToday && pending.find((a) => toMinutes(a.start_time) > now.minutes)
   const unmarked = pending.filter((a) => hasStarted(a, now) && a !== inChair)
+  // Citas pendientes de clientes que suelen faltar o a los que hay que pedir depósito.
+  const risky = pending
+    .map((a) => {
+      const c = book.byPhone.get(a.client_phone)
+      return { a, noShows: c?.noShows ?? 0, deposit: book.cards.get(a.client_phone)?.flag === 'pedir_deposito' }
+    })
+    .filter((r) => r.deposit || r.noShows >= MANY_NO_SHOWS)
 
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
 
@@ -632,6 +661,37 @@ function Agenda({ day, setDay, notify }) {
         </button>
       )}
 
+      {risky.length > 0 && (
+        <section className="card risky" aria-label="Clientes que faltan">
+          <strong>{risky.length === 1 ? 'Ojo con esta cita' : `Ojo con estas ${risky.length} citas`}</strong>
+          <ul>
+            {risky.map(({ a, noShows, deposit }) => (
+              <li key={a.id}>
+                <button
+                  type="button"
+                  className="risky-btn"
+                  onClick={() => document.getElementById(`appt-${a.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                >
+                  <span>
+                    {formatTime(a.start_time)} · {firstName(a.client_name)}
+                    {noShows >= MANY_NO_SHOWS ? ` ya faltó ${timesText(noShows)}` : ''}
+                    {deposit && <span className="badge badge-deposit">Pedir depósito</span>}
+                  </span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <span className="muted small">
+            {risky.length > 1
+              ? 'Escríbeles para confirmar que vienen o pedirles depósito.'
+              : risky[0].deposit
+                ? 'Escríbele para pedirle el depósito.'
+                : 'Escríbele para confirmar que viene. Desde su ficha puedes pedirle depósito.'}
+          </span>
+        </section>
+      )}
+
       {fullBlock ? (
         <div className="card blocked-day">
           <div>
@@ -682,7 +742,7 @@ function Agenda({ day, setDay, notify }) {
                               api.addBlock({
                                 day,
                                 start_time: fromMinutes(r.t),
-                                end_time: fromMinutes(r.t + booking.slotMinutes),
+                                end_time: fromMinutes(r.t + getSettings().booking.slotMinutes),
                                 reason: '',
                               }),
                             )
@@ -764,7 +824,9 @@ function ApptCard({ a, now, onStatus, onMove, showDay = false, big = false }) {
   const client = book.byPhone.get(a.client_phone)
   const isNew = book.loaded && a.status !== 'cancelada' && isFirstVisit(a, client)
   const noShows = client?.noShows ?? 0
+  const flag = book.cards.get(a.client_phone)?.flag ?? 'ninguno'
   const pendingSt = a.status === 'confirmada'
+  const deposit = pendingSt && flag === 'pedir_deposito'
   const started = hasStarted(a, now)
   const live = pendingSt && a.day === now.date && started && toMinutes(a.end_time) > now.minutes
   const overdue = pendingSt && started && !live
@@ -781,10 +843,12 @@ function ApptCard({ a, now, onStatus, onMove, showDay = false, big = false }) {
           <button type="button" className="appt-name appt-name-btn" onClick={() => book.open(a.client_phone)} aria-label={`Ficha de ${a.client_name}`}>
             {a.client_name}
           </button>
-          {(isNew || noShows > 0) && (
+          {(isNew || noShows > 0 || deposit || flag === 'no_reservar') && (
             <div className="badges">
+              {deposit && <span className="badge badge-deposit">Pedir depósito</span>}
               {isNew && <span className="badge badge-new">Cliente nuevo</span>}
-              {noShows > 0 && <span className="badge badge-warn">Faltó {noShows === 1 ? '1 vez' : `${noShows} veces`}</span>}
+              {noShows > 0 && <span className="badge badge-warn">Faltó {timesText(noShows)}</span>}
+              {flag === 'no_reservar' && <span className="badge badge-muted">Solo por WhatsApp</span>}
             </div>
           )}
           <div className="appt-meta">
@@ -884,6 +948,7 @@ function useDialog() {
 
 /** client: { name, phone } para llenar los datos (desde la ficha). */
 function ManualDialog({ day, time, client, onClose, onSave }) {
+  const { services } = useSettings()
   const ref = useDialog()
   const book = useBook()
   const [f, setF] = useState(() => {
@@ -987,6 +1052,7 @@ function ManualDialog({ day, time, client, onClose, onSave }) {
             <span className="known-client">
               Ya es cliente · {known.visits} {known.visits === 1 ? 'visita' : 'visitas'}
               {known.noShows > 0 && <span className="warn"> · faltó {known.noShows}</span>}
+              {known.flag !== 'ninguno' && <span className="warn"> · {FLAGS[known.flag].label.toLowerCase()}</span>}
               {known.notes && <span className="muted"> · {known.notes}</span>}
             </span>
           )}
@@ -1275,6 +1341,11 @@ function Clients() {
                       <button type="button" className="client-btn" onClick={(e) => (e.stopPropagation(), book.open(c.phone))}>
                         <strong>{c.name}</strong>
                         <span className="muted small">{prettyPhone(c.phone)}</span>
+                        {c.flag !== 'ninguno' && (
+                          <span className={`badge ${c.flag === 'pedir_deposito' ? 'badge-deposit' : 'badge-muted'}`}>
+                            {c.flag === 'pedir_deposito' ? 'Pedir depósito' : 'Solo por WhatsApp'}
+                          </span>
+                        )}
                         {c.notes && <span className="client-note small">{c.notes}</span>}
                       </button>
                     </td>
@@ -1300,9 +1371,12 @@ function ClientSheet({ phone, onClose, onNewAppt, notify }) {
   const ref = useDialog()
   const book = useBook()
   const summary = book.byPhone.get(phone)
+  const card = book.cards.get(phone)
   const [appts, setAppts] = useState(null)
-  const [saved, setSaved] = useState(summary?.notes ?? '')
-  const [notes, setNotes] = useState(summary?.notes ?? '')
+  const [saved, setSaved] = useState(card?.notes ?? '')
+  const [notes, setNotes] = useState(card?.notes ?? '')
+  const [flag, setFlag] = useState(card?.flag ?? 'ninguno')
+  const [savingFlag, setSavingFlag] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -1334,6 +1408,24 @@ function ClientSheet({ phone, onClose, onNewAppt, notify }) {
       setError(e.message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function changeFlag(next) {
+    if (next === flag || savingFlag) return
+    const prev = flag
+    setFlag(next)
+    setSavingFlag(true)
+    setError('')
+    try {
+      await api.saveClient(phone, { flag: next })
+      book.reload()
+      notify({ text: `${firstName(name)}: ${FLAGS[next].label.toLowerCase()}` })
+    } catch (e) {
+      setFlag(prev)
+      setError(e.message)
+    } finally {
+      setSavingFlag(false)
     }
   }
 
@@ -1389,6 +1481,37 @@ function ClientSheet({ phone, onClose, onNewAppt, notify }) {
             <span>faltas</span>
           </div>
         </div>
+
+        {appts && noShows >= MANY_NO_SHOWS && flag === 'ninguno' && (
+          <div className="card risky" role="note">
+            <strong>
+              {firstName(name)} ya faltó {timesText(noShows)}
+            </strong>
+            <span className="muted small">Te sugerimos pedirle depósito antes de su próxima cita.</span>
+            <button type="button" className="btn btn-sm btn-outline" disabled={savingFlag} onClick={() => changeFlag('pedir_deposito')}>
+              Pedirle depósito
+            </button>
+          </div>
+        )}
+
+        <fieldset className="field flag-field" disabled={savingFlag}>
+          <legend>Reservas en línea</legend>
+          <div className="flag-options" role="radiogroup" aria-label="Reservas en línea">
+            {Object.entries(FLAGS).map(([id, f]) => (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={flag === id}
+                className={`chip ${flag === id ? 'chip-on' : ''}`}
+                onClick={() => changeFlag(id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <span className="muted small">{FLAGS[flag].help}</span>
+        </fieldset>
 
         <label className="field">
           <span>Notas del cliente</span>

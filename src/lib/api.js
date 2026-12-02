@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
-import { addDays, fromMinutes, nowLocal, toMinutes } from './time.js'
+import { getSettings } from './settings.js'
+import { addDays, fromMinutes, hoursFor, nowLocal, toMinutes } from './time.js'
 
 /**
  * Toda la comunicación con la agenda pasa por aquí.
@@ -36,6 +37,7 @@ async function q(promise) {
 const LS_APPTS = 'elcutz-demo-appointments'
 const LS_BLOCKS = 'elcutz-demo-blocks'
 const LS_SESSION = 'elcutz-demo-session'
+const LS_SETTINGS = 'elcutz-demo-settings'
 const read = (k) => JSON.parse(localStorage.getItem(k) || '[]')
 const write = (k, v) => localStorage.setItem(k, JSON.stringify(v))
 const uid = () => crypto.randomUUID()
@@ -64,6 +66,17 @@ function demoClash(day, start_time, end_time, { excludeId = null, withBlocks = t
     .map((b) => ({ start_time: b.start_time ?? '00:00', end_time: b.end_time ?? '23:59' }))
   if (withBlocks && blocks.some(overlaps)) return 'block'
   return null
+}
+
+/** Mismas reglas que check_booking_rules en schema.sql (solo para citas pedidas desde la página). */
+function demoCheckRules(day, start_time, minutes) {
+  const h = hoursFor(day)
+  if (!h) throw new Error('Ese día está cerrado. Elige otro.')
+  const s = toMinutes(start_time)
+  if (s < toMinutes(h.open) || s + minutes > toMinutes(h.close)) throw new Error('Esa hora está fuera del horario. Elige otra.')
+  const { minNoticeMinutes, daysAhead } = getSettings().booking
+  if (minutesUntil(day, start_time) < minNoticeMinutes) throw new Error('Esa hora ya no se puede reservar. Elige otra.')
+  if (day > addDays(nowLocal().date, daysAhead - 1)) throw new Error('Todavía no se puede reservar ese día.')
 }
 
 /** Minutos que faltan para una cita (hora de Tijuana). */
@@ -100,16 +113,25 @@ export async function getBusy(from, to) {
   return (await rpc('get_busy', { p_from: from, p_to: to })).map(normalize)
 }
 
+/** Mensaje para clientes marcados como "No puede reservar en línea" (no dice que están bloqueados). */
+export const WHATSAPP_ONLY = 'Para reservar, escríbenos por WhatsApp.'
+const demoFlag = (phone) => read('elcutz-demo-clients').find((c) => c.phone === digits(phone))?.flag ?? 'ninguno'
+
 /** Reserva desde la página. Regresa { code, day, start_time, end_time, service }. */
 export async function bookAppointment({ service, price, minutes, day, start_time, client_name, client_phone, notes }) {
   if (DEMO) {
+    if (demoFlag(client_phone) === 'no_reservar') throw new Error(WHATSAPP_ONLY)
     const now = nowLocal()
     if (day < now.date || (day === now.date && toMinutes(start_time) <= now.minutes)) throw new Error('Esa hora ya pasó. Elige otra.')
     const active = read(LS_APPTS).filter(
       (a) => a.client_phone === digits(client_phone) && a.status === 'confirmada' && a.day >= now.date,
     )
     if (active.length >= 2) throw new Error('Ya tienes 2 citas pendientes con este teléfono. Cancela una o contáctanos.')
-    return demoInsert({ service, price, minutes, day, start_time, client_name, client_phone, notes }, 'web')
+    // Igual que en la base de datos: precio y duración salen de los Ajustes, y se respeta el horario.
+    const svc = getSettings().services.find((x) => x.name === service.trim())
+    if (!svc) throw new Error('Ese servicio ya no está disponible. Recarga la página.')
+    demoCheckRules(day, start_time, svc.minutes)
+    return demoInsert({ service: svc.name, price: svc.price, minutes: svc.minutes, day, start_time, client_name, client_phone, notes }, 'web')
   }
   const rows = await rpc('book_appointment', {
     p_service: service,
@@ -157,11 +179,13 @@ export async function rescheduleAppointment(code, phone, day, start_time) {
     if (a.status !== 'confirmada') throw new Error('Esta cita ya no está activa.')
     if (minutesUntil(a.day, a.start_time) < 24 * 60)
       throw new Error('Faltan menos de 24 h para tu cita. Escríbenos para cambiarla.')
+    if (demoFlag(a.client_phone) === 'no_reservar') throw new Error('Para cambiar tu cita, escríbenos por WhatsApp.')
     if (minutesUntil(day, start_time) <= 0) throw new Error('Esa hora ya pasó. Elige otra.')
     if (day > addDays(nowLocal().date, 90)) throw new Error('Solo se puede reservar con hasta 90 días de anticipación.')
     const end_time = fromMinutes(toMinutes(start_time) + a.minutes)
     if (toMinutes(end_time) <= toMinutes(start_time) || toMinutes(start_time) + a.minutes >= 24 * 60)
       throw new Error('El servicio no cabe en ese horario.')
+    demoCheckRules(day, start_time, a.minutes)
     const clash = demoClash(day, start_time, end_time, { excludeId: a.id })
     if (clash === 'block') throw new Error('Ese horario no está disponible. Elige otro.')
     if (clash) throw new Error('Alguien acaba de apartar esa hora. Elige otra.')
@@ -329,7 +353,7 @@ export async function removeBlock(id) {
 
 /* ------------------------------- Fichas de clientes ------------------------------- */
 
-const LS_CLIENTS = 'elcutz-demo-clients'
+const LS_CLIENTS = 'elcutz-demo-clients' // también lo lee demoFlag()
 
 /** Fichas guardadas: [{ phone, notes, flag, updated_at }]. */
 export async function listClients() {
@@ -440,4 +464,19 @@ export function clearDemoData() {
   const keep = list.filter((a) => !a.demo)
   write(LS_APPTS, keep)
   return list.length - keep.length
+}
+
+/* ------------------------------- Ajustes ------------------------------- */
+
+/** Configuración guardada (horario, servicios, políticas, reglas, contacto) o null si no hay. */
+export async function fetchSettings() {
+  if (DEMO) return JSON.parse(localStorage.getItem(LS_SETTINGS) || 'null')
+  const rows = await q(sb.from('settings').select('data').eq('id', 1))
+  return rows[0]?.data ?? null
+}
+
+/** Solo el barbero (tabla staff) puede guardar. */
+export async function saveSettings(data) {
+  if (DEMO) return localStorage.setItem(LS_SETTINGS, JSON.stringify(data))
+  await q(sb.from('settings').upsert({ id: 1, data, updated_at: new Date().toISOString() }))
 }

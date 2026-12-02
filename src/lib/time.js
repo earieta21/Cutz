@@ -1,4 +1,5 @@
-import { booking, weeklyHours } from '../data/elcutz.js'
+import { booking } from '../data/elcutz.js'
+import { getSettings } from './settings.js'
 
 /** Fechas como 'AAAA-MM-DD' y horas como 'HH:MM', siempre en hora de Tijuana. */
 
@@ -62,23 +63,31 @@ export function formatDate(date) {
   return `${DAY_NAMES[d.getUTCDay()]} ${d.getUTCDate()} de ${MONTHS[d.getUTCMonth()]}.`
 }
 
-export const hoursFor = (date) => weeklyHours.find((h) => h.day === weekday(date))
+/** 40 → "40 min", 60 → "1 h", 90 → "1 h 30 min". */
+export function durationText(min) {
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`
+}
+
+/** Horario de un día según los Ajustes (undefined = cerrado). */
+export const hoursFor = (date, settings = getSettings()) => settings.weeklyHours.find((h) => h.day === weekday(date))
 
 /**
  * Horas libres para un servicio en un día.
  * busy: [{ day, start_time, end_time }] de ese día.
  */
-export function freeSlots(date, minutes, busy) {
-  const hours = hoursFor(date)
+export function freeSlots(date, minutes, busy, settings = getSettings()) {
+  const hours = hoursFor(date, settings)
   if (!hours) return []
   const open = toMinutes(hours.open)
   const close = toMinutes(hours.close)
   const now = nowLocal()
-  const earliest = date === now.date ? now.minutes + booking.minNoticeMinutes : -1
+  const earliest = date === now.date ? now.minutes + settings.booking.minNoticeMinutes : -1
   const taken = busy.filter((b) => b.day === date).map((b) => [toMinutes(b.start_time), toMinutes(b.end_time)])
 
   const slots = []
-  for (let t = open; t + minutes <= close; t += booking.slotMinutes) {
+  for (let t = open; t + minutes <= close; t += settings.booking.slotMinutes) {
     if (t < earliest) continue
     if (taken.some(([s, e]) => t < e && t + minutes > s)) continue
     slots.push(fromMinutes(t))

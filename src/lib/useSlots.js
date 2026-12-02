@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getBusy } from './api.js'
+import { useSettings } from './settings.js'
 import { addDays, freeSlots, nowLocal } from './time.js'
 
 /** Los próximos `count` días, empezando hoy. */
@@ -35,6 +36,7 @@ export function useSlots(days, minutes, exclude = null) {
     }
   }, [days, version])
 
+  const settings = useSettings() // al cambiar horario o reglas, se recalculan las horas
   const exDay = exclude?.day
   const exStart = exclude?.start_time
   const exEnd = exclude?.end_time
@@ -45,8 +47,8 @@ export function useSlots(days, minutes, exclude = null) {
       const i = busy.findIndex((b) => b.day === exDay && b.start_time === exStart && b.end_time === exEnd)
       if (i >= 0) list = busy.filter((_, j) => j !== i)
     }
-    return Object.fromEntries(days.map((d) => [d, freeSlots(d, minutes, list)]))
-  }, [busy, days, minutes, exDay, exStart, exEnd])
+    return Object.fromEntries(days.map((d) => [d, freeSlots(d, minutes, list, settings)]))
+  }, [busy, days, minutes, exDay, exStart, exEnd, settings])
 
   return { slotsByDay, loading, error, refresh }
 }

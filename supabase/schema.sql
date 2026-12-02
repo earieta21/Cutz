@@ -88,6 +88,80 @@ drop policy if exists staff_self on public.staff;
 create policy staff_self on public.staff for select to authenticated
   using (user_id = auth.uid());
 
+-- ---------- Ajustes del barbero (pestaña "Ajustes" del panel) ----------
+-- Una sola fila con horario, servicios, políticas, reglas de la agenda y contacto.
+-- No tiene datos privados: la página pública la lee para mostrar precios y horario.
+
+create table if not exists public.settings (
+  id         int primary key default 1 check (id = 1),
+  data       jsonb not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.settings enable row level security;
+
+drop policy if exists public_read on public.settings;
+create policy public_read on public.settings for select to anon, authenticated using (true);
+drop policy if exists staff_write on public.settings;
+create policy staff_write on public.settings for all to authenticated
+  using (public.is_staff()) with check (public.is_staff());
+
+-- Valores iniciales (los mismos de src/data/elcutz.js). Si ya hay Ajustes guardados, no se tocan.
+insert into public.settings (id, data) values (1, $json$
+{
+  "weeklyHours": [
+    {"day": 1, "open": "10:00", "close": "19:00"},
+    {"day": 2, "open": "10:00", "close": "19:00"},
+    {"day": 3, "open": "10:00", "close": "19:00"},
+    {"day": 4, "open": "10:00", "close": "19:00"},
+    {"day": 5, "open": "10:00", "close": "19:00"},
+    {"day": 6, "open": "10:00", "close": "19:00"}
+  ],
+  "services": [
+    {"name": "Corte", "price": 200, "minutes": 60, "description": "Fade, taper o el estilo que traigas en mente."},
+    {"name": "Corte y barba", "price": 350, "minutes": 60, "description": "El combo completo: corte más barba perfilada."},
+    {"name": "Corte y ceja", "price": 250, "minutes": 60, "description": "Corte con ceja limpia y definida."},
+    {"name": "Corte y diseño", "price": 250, "minutes": 60, "description": "Corte con líneas o diseño a mano alzada."}
+  ],
+  "policies": [
+    "Depósito de $100 para apartar, se descuenta del total.",
+    "Cancela o cambia sin costo hasta 24 h antes.",
+    "Tolerancia de 10 min; después se reagenda."
+  ],
+  "booking": {"slotMinutes": 60, "daysAhead": 21, "minNoticeMinutes": 60},
+  "contact": {"whatsapp": "", "phone": ""}
+}
+$json$::jsonb)
+on conflict (id) do nothing;
+
+-- Revisa que una cita pedida desde la página respete los Ajustes: día abierto, dentro del horario,
+-- con la anticipación mínima y no más allá de los días permitidos. (Las citas a mano del barbero no pasan por aquí.)
+create or replace function public.check_booking_rules(p_day date, p_start time, p_end time)
+returns void
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_data  jsonb := (select data from settings where id = 1);
+  v_now   timestamp := now() at time zone 'America/Tijuana';
+  v_hours jsonb;
+begin
+  if v_data is null then return; end if; -- sin Ajustes guardados: no hay reglas extra
+
+  select h.item into v_hours from jsonb_array_elements(v_data->'weeklyHours') as h(item)
+   where (h.item->>'day')::int = extract(dow from p_day)::int;
+  if v_hours is null then
+    raise exception 'Ese día está cerrado. Elige otro.';
+  end if;
+  if p_start < (v_hours->>'open')::time or p_end > (v_hours->>'close')::time then
+    raise exception 'Esa hora está fuera del horario. Elige otra.';
+  end if;
+  if p_day + p_start < v_now + make_interval(mins => coalesce((v_data->'booking'->>'minNoticeMinutes')::int, 0)) then
+    raise exception 'Esa hora ya no se puede reservar. Elige otra.';
+  end if;
+  if p_day > v_now::date + coalesce((v_data->'booking'->>'daysAhead')::int, 90) - 1 then
+    raise exception 'Todavía no se puede reservar ese día.';
+  end if;
+end $$;
+revoke all on function public.check_booking_rules(date, time, time) from public, anon, authenticated;
+
 -- ---------- Funciones públicas (lo único que puede usar la página) ----------
 
 -- Horas ocupadas entre dos fechas. No regresa nombres ni teléfonos.
@@ -113,7 +187,25 @@ declare
   v_phone text := regexp_replace(coalesce(p_phone, ''), '\D', '', 'g');
   v_end   time := p_start + make_interval(mins => p_minutes);
   v_code  text;
+  v_price int;
+  v_minutes int;
 begin
+  -- Clientes marcados por el barbero como "No puede reservar en línea" (no se les dice que están bloqueados).
+  if exists (select 1 from clients c where c.phone = v_phone and c.flag = 'no_reservar') then
+    raise exception 'Para reservar, escríbenos por WhatsApp.';
+  end if;
+
+  -- Precio y duración salen de los Ajustes del barbero, no de lo que mande el navegador.
+  select (sv.item->>'price')::int, (sv.item->>'minutes')::int into v_price, v_minutes
+    from settings st, jsonb_array_elements(st.data->'services') as sv(item)
+   where st.id = 1 and sv.item->>'name' = trim(p_service);
+  if v_price is null then
+    if exists (select 1 from settings where id = 1) then
+      raise exception 'Ese servicio ya no está disponible. Recarga la página.';
+    end if;
+    v_price := p_price; v_minutes := p_minutes; -- sin Ajustes guardados todavía
+  end if;
+  v_end := p_start + make_interval(mins => v_minutes);
   if p_day + p_start < v_now then
     raise exception 'Esa hora ya pasó. Elige otra.';
   end if;
@@ -127,6 +219,7 @@ begin
        where a.client_phone = v_phone and a.status = 'confirmada' and a.day + a.start_time >= v_now) >= 2 then
     raise exception 'Ya tienes 2 citas pendientes con este teléfono. Cancela una o contáctanos.';
   end if;
+  perform check_booking_rules(p_day, p_start, v_end);
   if exists (select 1 from blocks b where b.day = p_day
               and coalesce(b.start_time, '00:00') < v_end
               and coalesce(b.end_time, '23:59:59') > p_start) then
@@ -138,7 +231,7 @@ begin
   begin
     insert into appointments (code, service, price, minutes, day, start_time, end_time,
                               client_name, client_phone, notes, source)
-    values (v_code, trim(p_service), p_price, p_minutes, p_day, p_start, v_end,
+    values (v_code, trim(p_service), v_price, v_minutes, p_day, p_start, v_end,
             trim(p_name), v_phone, nullif(trim(p_notes), ''), 'web');
   exception when exclusion_violation then
     raise exception 'Alguien acaba de apartar esa hora. Elige otra.';
@@ -195,6 +288,9 @@ begin
   if v_row.day + v_row.start_time - interval '24 hours' < v_now then
     raise exception 'Faltan menos de 24 h para tu cita. Escríbenos para cambiarla.';
   end if;
+  if exists (select 1 from clients c where c.phone = v_row.client_phone and c.flag = 'no_reservar') then
+    raise exception 'Para cambiar tu cita, escríbenos por WhatsApp.';
+  end if;
 
   v_end := p_start + make_interval(mins => v_row.minutes);
   if p_day + p_start < v_now then
@@ -206,6 +302,7 @@ begin
   if v_end <= p_start then
     raise exception 'El servicio no cabe en ese horario.';
   end if;
+  perform check_booking_rules(p_day, p_start, v_end);
   if exists (select 1 from blocks b where b.day = p_day
               and coalesce(b.start_time, '00:00') < v_end
               and coalesce(b.end_time, '23:59:59') > p_start) then

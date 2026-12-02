@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { booking, policies, services, shop } from '../data/elcutz.js'
-import { DEMO, bookAppointment, cancelAppointment, findAppointment, rescheduleAppointment } from '../lib/api.js'
+import { booking, shop } from '../data/elcutz.js'
+import { DEMO, WHATSAPP_ONLY, bookAppointment, cancelAppointment, findAppointment, rescheduleAppointment } from '../lib/api.js'
+import { useSettings } from '../lib/settings.js'
 import { formatDate, formatTime, toMinutes, waLink } from '../lib/time.js'
 import { useDays, useSlots } from '../lib/useSlots.js'
 import { DayPicker, TimePicker } from './SlotPicker.jsx'
@@ -24,7 +25,8 @@ function calendarLink(appt) {
 }
 
 export default function Booking({ service, onService }) {
-  const days = useDays(booking.daysAhead)
+  const { services, policies, booking: rules, contact } = useSettings()
+  const days = useDays(rules.daysAhead)
   const [day, setDay] = useState(null)
   const [time, setTime] = useState(null)
   const [form, setForm] = useState({ name: '', country: '52', phone: '', notes: '' })
@@ -61,8 +63,11 @@ export default function Booking({ service, onService }) {
       setDone({ ...res, client_name: form.name.trim() })
     } catch (err) {
       setError(err.message)
-      setTime(null)
-      refresh()
+      // Si solo puede reservar por WhatsApp, se queda la hora elegida para armar el mensaje.
+      if (err.message !== WHATSAPP_ONLY) {
+        setTime(null)
+        refresh()
+      }
     } finally {
       setSending(false)
     }
@@ -227,6 +232,18 @@ export default function Booking({ service, onService }) {
           {(error || loadError) && (
             <p className="error" role="alert">
               {error || loadError}
+              {error === WHATSAPP_ONLY && contact.whatsapp && (
+                <>
+                  {' '}
+                  <a
+                    href={waLink(contact.whatsapp, `Hola, quiero agendar ${svc ? `un ${svc.name.toLowerCase()}` : 'una cita'}${day ? ` el ${formatDate(day)}` : ''}${pickedTime ? ` a las ${formatTime(pickedTime)}` : ''}. Soy ${form.name.trim()}.`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Abrir WhatsApp
+                  </a>
+                </>
+              )}
             </p>
           )}
 
@@ -255,6 +272,7 @@ export default function Booking({ service, onService }) {
 }
 
 function MyAppointment() {
+  const { contact } = useSettings()
   const [open, setOpen] = useState(false)
   const [code, setCode] = useState('')
   const [phone, setPhone] = useState('')
@@ -372,10 +390,10 @@ function MyAppointment() {
             />
           )}
           {msg && <p className="muted">{msg}</p>}
-          {result?.status === 'confirmada' && shop.whatsapp && (
+          {result?.status === 'confirmada' && contact.whatsapp && (
             <a
               className="link-btn muted small"
-              href={waLink(shop.whatsapp, `Hola, tengo una duda con mi cita ${result.code}`)}
+              href={waLink(contact.whatsapp, `Hola, tengo una duda con mi cita ${result.code}`)}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -390,7 +408,7 @@ function MyAppointment() {
 
 /** Elegir nuevo día y hora para una cita que ya existe (misma duración). */
 function Reschedule({ appt, onCancel, onSave }) {
-  const days = useDays(booking.daysAhead)
+  const days = useDays(useSettings().booking.daysAhead)
   const minutes = toMinutes(appt.end_time) - toMinutes(appt.start_time)
   const { slotsByDay, loading, error: loadError, refresh } = useSlots(days, minutes, appt)
   const [day, setDay] = useState(null)

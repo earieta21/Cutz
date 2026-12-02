@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import Admin from './components/Admin.jsx'
 import Booking from './components/Booking.jsx'
-import { policies, portfolio, services, shop, tagLabels, weeklyHours } from './data/elcutz.js'
-import { DAY_NAMES, formatTime } from './lib/time.js'
+import { portfolio, shop, tagLabels } from './data/elcutz.js'
+import { useSettings } from './lib/settings.js'
+import { DAY_NAMES, durationText, formatTime } from './lib/time.js'
 
 const mapsQuery = encodeURIComponent(`${shop.name}, ${shop.address}`)
 const instagramUrl = `https://www.instagram.com/${shop.instagram}`
 const YEAR = new Date().getFullYear()
 
 /** Junta días seguidos con el mismo horario: "Lunes a sábado · 10:00 AM – 7:00 PM". */
-function groupHours() {
+function groupHours(weeklyHours) {
   const order = [1, 2, 3, 4, 5, 6, 0] // la semana empieza en lunes
   const label = (d) => {
     const h = weeklyHours.find((x) => x.day === d)
@@ -118,6 +119,7 @@ function SectionHead({ eyebrow, title, children }) {
 }
 
 function Services({ onPick }) {
+  const { services } = useSettings()
   return (
     <section id="servicios" className="band">
       <div className="container section">
@@ -133,7 +135,7 @@ function Services({ onPick }) {
               </div>
               <p className="muted">{s.description}</p>
               <div className="service-foot">
-                <span className="muted small">{s.minutes >= 60 ? `${s.minutes / 60} h` : `${s.minutes} min`}</span>
+                <span className="muted small">{durationText(s.minutes)}</span>
                 <BookButton className="link-strong" onClick={() => onPick(s.name)}>
                   Reservar
                 </BookButton>
@@ -214,7 +216,8 @@ function Portfolio() {
 }
 
 function Location() {
-  const hours = groupHours()
+  const { weeklyHours, policies, contact } = useSettings()
+  const hours = groupHours(weeklyHours)
   return (
     <section id="ubicacion" className="band">
       <div className="container section location">
@@ -244,13 +247,13 @@ function Location() {
             >
               Cómo llegar
             </a>
-            {shop.whatsapp && (
-              <a className="btn btn-outline" href={`https://wa.me/${shop.whatsapp}`} target="_blank" rel="noopener noreferrer">
+            {contact.whatsapp && (
+              <a className="btn btn-outline" href={`https://wa.me/${contact.whatsapp}`} target="_blank" rel="noopener noreferrer">
                 WhatsApp
               </a>
             )}
-            {shop.phone && (
-              <a className="btn btn-outline" href={`tel:+${shop.phone}`}>
+            {contact.phone && (
+              <a className="btn btn-outline" href={`tel:+${contact.phone}`}>
                 Llamar
               </a>
             )}
